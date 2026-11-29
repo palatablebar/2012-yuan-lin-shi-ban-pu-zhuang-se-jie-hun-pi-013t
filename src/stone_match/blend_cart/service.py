@@ -18,6 +18,7 @@ class Candidate:
     route: str
     held: str | None
     novelty: str | None
+    remeasure: bool = False
 
     @property
     def eligible(self):
@@ -35,8 +36,19 @@ def wanted(row, result, limit, slack):
                      round(score, 6), int(requested), route, held, result.novelty)
 
 
-def assemble(rows, model, capacity, limit, slack):
-    candidates = [wanted(row, predict(model, row), limit, slack) for row in rows]
+def assemble(rows, model, capacity, limit, slack, adjust=None):
+    prepared, remeasure, measured = [], {}, {}
+    for row in rows:
+        measured[row.ticket] = row.readings
+        note = None
+        if adjust is not None:
+            row, note = adjust(row)
+        if note:
+            remeasure[row.ticket] = note
+        prepared.append(row)
+    candidates = [wanted(row, predict(model, row), limit, slack) for row in prepared]
+    candidates = [replace(row, held=row.held or remeasure.get(row.ticket),
+                          remeasure=row.ticket in remeasure) for row in candidates]
     notes = {}
     if SPEC['code'] in {'2007', '2009'}:
         grouped = group(candidates, 'group')
@@ -58,9 +70,14 @@ def assemble(rows, model, capacity, limit, slack):
         qty = approved.get(row.ticket, 0)
         if qty and (not row.eligible or qty > row.requested):
             raise RuntimeError('业务规则发出了无效资源')
-        status = '已分流' if notes.get(row.ticket) and not row.held and not qty else '复核' if row.held else ('已安排' if qty else ('等候' if row.requested else '观察'))
+        status = '已分流' if notes.get(row.ticket) and not row.held and not qty else \
+            '复测' if row.remeasure else \
+            '复核' if row.held else ('已安排' if qty else ('等候' if row.requested else '观察'))
         reason = row.held or notes.get(row.ticket) or (row.route if qty else ('能力不足或组合约束未满足' if row.requested else '当前无需调度'))
-        output.append({'ticket': row.ticket, 'zone': row.zone, 'group': row.group, 'status': status,
-                       'prediction': row.value, 'score': row.score, 'requested': row.requested,
-                       'units': qty, 'reason': reason, 'readings': list(row.raw), 'route': row.route})
+        item = {'ticket': row.ticket, 'zone': row.zone, 'group': row.group, 'status': status,
+                'prediction': row.value, 'score': row.score, 'requested': row.requested,
+                'units': qty, 'reason': reason, 'readings': list(measured[row.ticket]), 'route': row.route}
+        if tuple(measured[row.ticket]) != tuple(row.raw):
+            item['corrected'] = list(row.raw)
+        output.append(item)
     return output

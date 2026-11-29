@@ -86,6 +86,12 @@ async function readTicket(row, button) {
     for (const [name, measurement] of Object.entries(record.measurements)) table.append(element('dt', name), element('dd', display(measurement)));
     place.replaceChildren(element('h3', record.id), element('p', `${row.reason} · 安排 ${row.units}`), table,
       element('p', `修订 ${record.revision} · ${record.group}`));
+    if (record.corrected) {
+      const fixed = element('dl');
+      for (const [name, measurement] of Object.entries(record.corrected)) fixed.append(element('dt', `校正${name}`), element('dd', display(measurement)));
+      place.append(element('p', '复机判定校正读数'), fixed);
+    }
+    if (record.remeasure) place.append(element('p', `复测 · ${record.remeasure}`));
     if (record.sensitivity?.length) {
       const hot = record.sensitivity[0];
       place.append(element('p', `最敏感读数 · ${hot.feature} · 变动 ${display(hot.spread)} ${current.plan.unit}`));
@@ -112,6 +118,7 @@ async function preview(useDefaults = false) {
     byId('summary').textContent = `已安排 ${plan.resource_use} / ${plan.capacity} · ${plan.quarantined} 条证据已隔离`;
     const quality = plan.audit.detection ? ['异常命中率', plan.audit.detection.precision] : ['留出误差', plan.audit.loss];
     metrics(byId('audit'), [['训练', plan.audit.training], ['验证', plan.audit.audit], quality]);
+    recalibration(snapshot.recalibration);
     byId('status').textContent = active ? `当前已签发 ${active.slice(0, 10)}` : '尚无签发记录';
     byId('export').href = '/api/export?' + new URLSearchParams(conditions());
     byId('publish').disabled = !plan.allocated;
@@ -149,6 +156,45 @@ byId('issue').addEventListener('submit', async (event) => {
     }
   }
 });
+function recalibration(zones) {
+  const root = byId('recal');
+  root.replaceChildren();
+  if (!zones?.length) return;
+  root.append(element('h3', '复机判定'));
+  for (const zone of zones) {
+    const card = element('div', undefined, 'recal-zone');
+    const state = zone.active ? (zone.stale ? '已出具 · 有新证据可更新' : '已出具') : '未出具';
+    card.append(element('p', `${zone.zone} · ${zone.device} · ${state}`, 'recal-head'));
+    const shown = zone.active || zone.current;
+    card.append(element('p', `对照板 ${zone.plates_received} 块 · 恢复 ${shown.resumed} 段 · 复测 ${shown.remeasure} 段`, 'recal-meta'));
+    const grid = element('div', undefined, 'segments');
+    for (const cells of shown.segments) for (const cell of cells) {
+      const chip = element('span', `${cell.feature}${cell.segment + 1}`, `seg seg-${cell.status === '恢复' ? 'ok' : 'wait'}`);
+      chip.title = `${cell.feature} [${cell.from}–${cell.to}] ${cell.status}${cell.reason ? ' · ' + cell.reason : ''} · 校准 ${cell.calibration} · 验收 ${cell.acceptance}`;
+      grid.append(chip);
+    }
+    card.append(grid);
+    const issue = element('button', zone.active ? '按当前证据重新出具' : '出具复机判定', 'action secondary');
+    issue.addEventListener('click', () => determineZone(zone.zone));
+    card.append(issue);
+    root.append(card);
+  }
+}
+async function determineZone(zone) {
+  const operator = byId('operator').value.trim();
+  if (!operator) {
+    byId('status').textContent = '先填写签发人，再出具复机判定';
+    return;
+  }
+  try {
+    const response = await request('/api/recalibration/' + encodeURIComponent(zone) + '/determine',
+      {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({operator})});
+    byId('status').textContent = `${zone} 复机判定${response.created ? '已出具' : '与既有判定一致'} · ${response.decision.fingerprint.slice(0, 10)}`;
+    preview();
+  } catch (error) {
+    byId('status').textContent = error.message;
+  }
+}
 function regionGraphic(rows) {
   const swatches = element('span', undefined, 'swatches');
   for (const row of rows.filter((row) => row.units).slice(0, 9)) {

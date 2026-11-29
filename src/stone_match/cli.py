@@ -3,9 +3,16 @@ import json
 from pathlib import Path
 import sys
 
+from .instrument_review.calibrate import determine
+from .instrument_review.journal import Journal
+from .instrument_review.service import active_determinations, replay, zone_reports
 from .shade_book.records import Missing, WriteConflict, export_plan
 from .shade_book.service import Register
 from .workbench import Workbench
+
+
+def journal_for(state):
+    return Journal(Path(state).parent / 'determinations.sqlite3')
 
 
 def main(argv=None):
@@ -23,10 +30,19 @@ def main(argv=None):
             sub.add_argument('--operator', required=True)
     commands.add_parser('audit')
     commands.add_parser('profile')
+    commands.add_parser('recalibration')
+    determine_cmd = commands.add_parser('determine')
+    determine_cmd.add_argument('--zone', required=True)
+    determine_cmd.add_argument('--operator', required=True)
+    determinations_cmd = commands.add_parser('determinations')
+    determinations_cmd.add_argument('--zone')
+    determinations_cmd.add_argument('--after', type=int, default=0)
+    single = commands.add_parser('determination')
+    single.add_argument('fingerprint')
     history = commands.add_parser('history')
     history.add_argument('--after', type=int, default=0)
-    single = commands.add_parser('receipt')
-    single.add_argument('fingerprint')
+    single_receipt = commands.add_parser('receipt')
+    single_receipt.add_argument('fingerprint')
     args = parser.parse_args(argv)
     try:
         if args.action == 'history':
@@ -34,16 +50,34 @@ def main(argv=None):
         elif args.action == 'receipt':
             row = Register(args.state).lookup(args.fingerprint)
             result = {'receipt': row.brief(), 'plan': row.plan}
+        elif args.action == 'determinations':
+            result = [row.brief() for row in journal_for(args.state).history(args.zone, args.after)]
+        elif args.action == 'determination':
+            record = journal_for(args.state).lookup(args.fingerprint)
+            result = {'decision': record.brief(), 'determination': record.result,
+                      'replay': replay(record)}
         else:
             bench = Workbench(json.loads(args.file.read_text())) if args.file else Workbench.fixture()
-            if args.action == 'audit':
+            if args.action == 'recalibration':
+                result = {'zones': zone_reports(bench.swaps, bench.plates_by_zone,
+                                                journal_for(args.state).actives())}
+            elif args.action == 'determine':
+                swap = bench.swaps.get(args.zone)
+                if swap is None:
+                    raise LookupError('该区域没有仪器更换记录')
+                record, created = journal_for(args.state).commit(
+                    determine(swap, bench.plates_by_zone.get(args.zone, ())), args.operator)
+                result = {'created': created, 'decision': record.brief(), 'determination': record.result}
+            elif args.action == 'audit':
                 result = bench.audit
             elif args.action == 'compare':
-                result = bench.compare(args.capacity, args.limit)
+                result = bench.compare(args.capacity, args.limit,
+                                       active_determinations(journal_for(args.state), bench.swaps))
             elif args.action == 'profile':
                 result = bench.data_profile()
             else:
-                plan, fingerprint = bench.preview(args.capacity, args.limit)
+                plan, fingerprint = bench.preview(args.capacity, args.limit,
+                                                  active_determinations(journal_for(args.state), bench.swaps))
                 if args.action == 'export':
                     sys.stdout.write(export_plan(plan))
                     return 0

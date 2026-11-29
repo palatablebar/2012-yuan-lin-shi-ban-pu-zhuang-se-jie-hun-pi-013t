@@ -54,7 +54,8 @@ class Register:
         if not any(row['units'] for row in plan['rows']):
             raise WriteConflict('没有可签发的作业')
         evidence = {'model': plan['algorithm'], 'cutoff': plan['cutoff'], 'audit': plan['audit'],
-                    'source_hash': plan['source_hash'], 'resources': plan['allocated']}
+                    'source_hash': plan['source_hash'], 'resources': plan['allocated'],
+                    'determinations': plan.get('determinations', {})}
         with self.transaction(write=True) as db:
             prior = self.load(db.execute('SELECT * FROM receipts WHERE fingerprint=?', (actual,)).fetchone())
             if prior:
