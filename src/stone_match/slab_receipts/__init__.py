@@ -1,0 +1,1 @@
+"""Slab receipts domain."""
